@@ -4,12 +4,20 @@
 # The `data` branch holds only prices.json, a short README and .nojekyll; it is created on the first run.
 # A run that fails its checks (coverage, source age, unreadable source) publishes nothing, so the
 # last good file stays online and the app keeps using it.
+#
+# app.json (newest app version and its store link) goes into the same file as its "app" block. The file is
+# committed whenever its bytes change, so a new app.json alone is published by the next successful run; a push
+# that changes app.json starts that run at once. `updated` stays the source build time: the app replaces its
+# cached copy with a file of the same `updated` (it only refuses older ones), so it picks the new block up.
 name: prices
 
 on:
   schedule:
     - cron: "17 */6 * * *"   # every 6 hours; the source itself is rebuilt once a day (morning, Moscow time)
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [app.json]
 
 permissions:
   contents: write
@@ -50,7 +58,7 @@ jobs:
       - name: Build prices.json
         run: >
           python -I main/scripts/update-prices.py --skins main/skins.json --previous data/prices.json
-          --output "$RUNNER_TEMP/prices.json" --diff 10
+          --app main/app.json --output "$RUNNER_TEMP/prices.json" --diff 10
 
       - name: Publish on the data branch
         env:

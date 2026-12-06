@@ -10,6 +10,16 @@ fan site standoff-2.com; none of it is official Axlebolt data. One request per r
 Output (deterministic, LF, sorted ids, trailing newline):
   {"v":1,"updated":"<ISO time of the source build>","source":"standoff-cheat","prices":{"<id>":<G>,...}}
 
+--app FILE (optional) adds the newest published app version, read from a small JSON file
+({"version":"1.0.0","url":"https://www.rustore.ru/catalog/app/..."}), as an "app" block before "prices":
+  {"v":1,...,"source":"standoff-cheat","app":{"version":"1.0.0","url":"..."},"prices":{...}}
+The app shows «Вышла версия X» when X is newer than itself (0.11.0 and later; 0.10.0 ignores the block,
+so "v" stays 1). version is digits and dots; url is empty or https on one of APP_URL_HOSTS. A missing or
+broken file is reported as a warning and the feed is published without the block: it never stops prices.
+Optional "stores": {"play": "1.0.0", "rustore": "1.0.1"} gives a store its own version (a release can be live
+in RuStore before Google Play); an app installed from that store compares against it. Only play and rustore
+with digits-and-dots values are passed through; other entries are dropped with a warning, the rest stays.
+
 Sanity rules: a price must be a finite number in (0, 10 000 000]. A price that moved more than
 --max-jump times against the bundled catalog price is left out (the app keeps the bundled price) and
 listed in the report, unless --accept-jumps is given. Rows the source marks stale are kept (it is the
@@ -38,6 +48,7 @@ import runpy
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +62,10 @@ MAX_PRICE = 10_000_000
 FORMAT = 1
 RETRIES = 3
 RETRY_DELAY = 15  # seconds between attempts
+# Keep in step with STORE_HOSTS in dist/price-feed.js (the app checks the url again itself).
+APP_URL_HOSTS = ("www.rustore.ru", "apps.rustore.ru", "play.google.com", "anatomikperq.github.io")
+APP_STORES = ("play", "rustore")  # keep in step with FEED_STORES in dist/price-feed.js
+APP_VERSION_PATTERN = re.compile(r"^\d{1,4}(\.\d{1,4}){0,3}$")
 
 
 class SourceError(Exception):
@@ -143,8 +158,57 @@ def differences(skins, prices, count):
     return sorted(rows, key=lambda row: (-row[0], row[1]["id"]))[:count]
 
 
-def render(updated, prices):
-    feed = {"v": FORMAT, "updated": updated, "source": SOURCE_NAME, "prices": dict(sorted(prices.items()))}
+def read_app(path):
+    """The "app" block from an app.json file: (block, warning). block is {"version", "url"[, "stores"]} or None
+    when the file is unusable; warning is None, or a note about the whole file (block None) or dropped stores."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, f"{path} not found"
+    except (OSError, ValueError) as error:
+        return None, f"{path} is not readable JSON: {error}"
+    if not isinstance(data, dict):
+        return None, f"{path}: expected an object with version and url"
+    version, url = data.get("version"), data.get("url", "")
+    if not isinstance(version, str) or not APP_VERSION_PATTERN.fullmatch(version):
+        return None, f"{path}: version must be digits and dots like 1.0.0, got {version!r}"
+    if url is None:
+        url = ""
+    if not isinstance(url, str):
+        return None, f"{path}: url must be a string, got {url!r}"
+    url = url.strip()
+    if url:
+        try:
+            parts = urlsplit(url)
+            port = parts.port
+        except ValueError:
+            return None, f"{path}: url is not a valid address: {url!r}"
+        if (parts.scheme != "https" or parts.hostname not in APP_URL_HOSTS or port is not None
+                or parts.username or parts.password or len(url) > 500):
+            return None, f"{path}: url must be empty or https on {', '.join(APP_URL_HOSTS)}, got {url!r}"
+    block, dropped = {"version": version, "url": url}, []
+    stores = data.get("stores")
+    if stores is not None and not isinstance(stores, dict):
+        dropped.append(f"stores must be an object, got {stores!r}")
+    elif stores:
+        kept = {}
+        for name, value in stores.items():
+            if name in APP_STORES and isinstance(value, str) and APP_VERSION_PATTERN.fullmatch(value):
+                kept[name] = value
+            else:
+                dropped.append(f"stores.{name}={value!r}")
+        if kept:
+            block["stores"] = {name: kept[name] for name in APP_STORES if name in kept}
+    return block, (f"{path}: ignored " + ", ".join(dropped)) if dropped else None
+
+
+def render(updated, prices, app=None):
+    feed = {"v": FORMAT, "updated": updated, "source": SOURCE_NAME}
+    if app:
+        feed["app"] = {"version": app["version"], "url": app["url"]}
+        if app.get("stores"):
+            feed["app"]["stores"] = dict(app["stores"])
+    feed["prices"] = dict(sorted(prices.items()))
     return json.dumps(feed, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n"
 
 
@@ -292,6 +356,9 @@ def main():
     parser.add_argument("--previous", type=Path,
                         help="The feed published last time: its prices are the base for the jump check "
                              "(a missing or unreadable file is ignored)")
+    parser.add_argument("--app", type=Path, metavar="FILE",
+                        help="Add the newest app version from this JSON file ({\"version\", \"url\"}) as the feed's "
+                             "app block; a missing or broken file only warns")
     parser.add_argument("--export-feed-repo", type=Path, metavar="DIR",
                         help="Write the skin list and a copy of this script into DIR (the price-feed repository) and exit")
     parser.add_argument("--bake", action="store_true",
@@ -367,7 +434,18 @@ def update(catalog, args):
     if age > timedelta(days=args.max_age_days):
         print(f"error: source is {age.days} days old (limit {args.max_age_days:g})", file=sys.stderr)
         return 3
-    text = render(updated, prices)
+    app = None
+    if args.app:
+        app, warning = read_app(args.app)
+        if app is None:
+            print(f"warning: {warning}; publishing without the app block", file=sys.stderr)
+        else:
+            if warning:
+                print(f"warning: {warning}", file=sys.stderr)
+            stores = ", ".join(f"{name} {value}" for name, value in app.get("stores", {}).items())
+            print(f"app: version {app['version']}" + (f", {app['url']}" if app["url"] else ", no store link")
+                  + (f", stores: {stores}" if stores else ""))
+    text = render(updated, prices, app)
     if args.dry_run:
         print(f"dry run: {len(text.encode('utf-8')):,} bytes not written")
         return 0

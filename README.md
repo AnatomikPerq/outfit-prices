@@ -22,6 +22,32 @@ The app downloads one file:
   nothing is published and the last good file stays online.
 - The file is committed to the `data` branch only when it changed.
 
+## Новая версия приложения (`app.json`)
+
+В `app.json` на ветке `main` записана последняя опубликованная версия OUTFIT и ссылка на неё в магазине:
+
+```json
+{"version": "1.0.1", "url": "https://www.rustore.ru/catalog/app/org.horizonorganization.outfit",
+ "stores": {"play": "1.0.0", "rustore": "1.0.1"}}
+```
+
+Когда новая версия вышла в магазине (и прошла модерацию), впиши сюда её номер и ссылку на страницу
+приложения и сохрани файл на `main`. Workflow сразу соберёт новый `prices.json` с блоком
+`"app": {"version", "url"}`, и приложение на Android покажет «Вышла версия 1.0.0» с кнопкой «Обновить»
+всем, у кого версия старее. Номер — только цифры и точки, как в `outfit.versionName`. Ссылка — https
+на `www.rustore.ru`, `apps.rustore.ru`, `play.google.com` или `anatomikperq.github.io`, либо пустая строка
+(тогда подсказка будет без кнопки). Если файл сломан, цены всё равно обновятся, просто без этого блока,
+а в логе запуска будет предупреждение.
+
+Версия выходит в RuStore и Google Play не одновременно, поэтому у каждого магазина может быть свой номер в
+`stores` (`play` и `rustore`, только цифры и точки). Приложение знает, из какого магазина его поставили, и
+сравнивает себя с номером своего магазина; если его там нет — с `version`. Пример выше: в RuStore уже 1.0.1,
+а в Google Play пока 1.0.0, и пользователи Google Play не увидят подсказку про версию, которой у них ещё нет.
+Кнопка «Обновить» у поставивших из Google Play всегда ведёт на страницу OUTFIT в Google Play, у поставивших
+из RuStore — на страницу в RuStore (так требуют правила Google Play); `url` нужен только для APK, скачанного
+напрямую. Пока магазины не разошлись, оставь `"stores": {}`. Номер не спешим менять раньше времени:
+подсказку увидит каждый, у кого версия ниже и для чьего магазина нет своего номера.
+
 ## Source and limits
 
 All prices come from standoff-cheat.ru, which rebuilds its list about once a day. They are a fan
